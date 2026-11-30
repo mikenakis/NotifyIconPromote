@@ -1,5 +1,7 @@
 # Notification Icon Promoter
 
+> **About this fork:** This is a fork of [Aemony/NotifyIconPromote](https://github.com/Aemony/NotifyIconPromote) by Michael Nakis. Its standalone executable is built on GitHub by the [Build workflow](.github/workflows/build.yml), so that each release can be traced to its source code through a build attestation. This repository is claude-first.
+
 This is a Windows service/standalone tool that auto-promotes all newly registered and unconfigured notification icons to be visible by default in the Windows 11 notification area. This somewhat emulates the behavior of `Always show all icons and notifications on the taskbar` from prior Windows versions, but also allows for individual apps to be toggled if so desired (through the Settings app in Windows).
 
 This is the app for you if you:

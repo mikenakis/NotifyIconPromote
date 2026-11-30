@@ -1,0 +1,53 @@
+# [Claude] Builds the standalone executable on GitHub, so that every release can be traced to the commit it was built from.
+# [Claude] A push of a tag also publishes a release with the executable, its SHA-256 checksum and a build attestation,
+# which `gh attestation verify NotifyIconPromote.exe --repo mikenakis/NotifyIconPromote` checks.
+name: Build
+
+on:
+  push:
+    branches: [ master ]
+    tags: [ '*' ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: microsoft/setup-msbuild@v2
+
+      # [Claude] Set `WindowsTargetPlatformVersion` to 10.0 so that MSBuild uses the newest Windows SDK of the runner,
+      # because the SDK that the project pins may not be installed there.
+      - name: Build
+        run: msbuild Standalone\NotifyIconPromote.sln -m -p:Configuration=Release -p:Platform=x64 -p:WindowsTargetPlatformVersion=10.0
+
+      - name: Collect output
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item Standalone\x64\Release\NotifyIconPromote.exe out\
+          $hash = (Get-FileHash out\NotifyIconPromote.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  NotifyIconPromote.exe" | Set-Content -Encoding ascii out\NotifyIconPromote.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NotifyIconPromote
+          path: out\*
+
+      - name: Attest
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out\NotifyIconPromote.exe
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" out\NotifyIconPromote.exe out\NotifyIconPromote.exe.sha256 --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
