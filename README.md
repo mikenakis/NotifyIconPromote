@@ -1,6 +1,34 @@
 # Notification Icon Promoter
 
-> **About this fork:** This is a fork of [Aemony/NotifyIconPromote](https://github.com/Aemony/NotifyIconPromote) by Michael Nakis. Its standalone executable is built on GitHub by the [Build workflow](.github/workflows/build.yml), so that each release can be traced to its source code through a build attestation. This repository is claude-first.
+## About this fork
+
+This is a fork of [Aemony/NotifyIconPromote](https://github.com/Aemony/NotifyIconPromote) by Michael Nakis. This repository is claude-first.
+
+### Why it exists
+
+The main reason for this fork is that the releases of the original repository cannot be traced to its source code:
+
+* The original repository has no CI/CD. Its release files are built on the PC of the author (the installer script refers to paths such as `D:\Development\NotifyIconPromote\…`) and uploaded by hand.
+* The releases come with no checksums and no build attestations, so nobody can check that a downloaded executable was built from the published source code.
+* The files of release 1.6 were replaced on 2025-07-17, three days after the release was published, to remove the dependency on the Visual C++ Redistributables. Nothing records what changed in the binaries apart from that note.
+
+None of this means that the original binaries are malicious; the source code is short and harmless. It only means that a user has to trust the binaries blindly.
+
+### What this fork changes
+
+* The [Build workflow](.github/workflows/build.yml) builds the standalone executable on a GitHub-hosted Windows runner on every push to `main`.
+* Pushing a tag makes the workflow publish a GitHub release with the executable, its SHA-256 checksum and a [build attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations). The attestation is signed by GitHub and states that this exact file was built by this workflow from the tagged commit. To check a downloaded executable:
+
+  ```
+  gh attestation verify NotifyIconPromote.exe --repo mikenakis/NotifyIconPromote
+  ```
+
+* The standalone project no longer links MFC statically. The code does not use MFC, and leaving MFC out means the build does not depend on MFC being installed on the runner.
+* Only the standalone executable is built and released. The service and its installer are left as they are in the original.
+
+The first release of this fork is 1.6.1. Its code is the same as that of release 1.6 of the original, apart from the MFC setting.
+
+## Original README
 
 This is a Windows service/standalone tool that auto-promotes all newly registered and unconfigured notification icons to be visible by default in the Windows 11 notification area. This somewhat emulates the behavior of `Always show all icons and notifications on the taskbar` from prior Windows versions, but also allows for individual apps to be toggled if so desired (through the Settings app in Windows).
 
