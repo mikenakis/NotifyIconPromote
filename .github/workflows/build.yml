@@ -46,6 +46,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item Standalone\x64\Release\NotifyIconPromote.exe out\
+          # [Claude] Refuse to publish an executable that imports the C runtime DLLs, because a computer without the
+          # [Claude] Visual C++ Redistributable cannot run it.
+          $text = [System.Text.Encoding]::ASCII.GetString( [System.IO.File]::ReadAllBytes( "$PWD\out\NotifyIconPromote.exe" ) )
+          if( $text -match '(?i)vcruntime\d+\.dll|api-ms-win-crt-' ) { throw "The executable imports the C runtime DLLs ($($Matches[0]))." }
           $hash = (Get-FileHash out\NotifyIconPromote.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           [System.IO.File]::WriteAllText( "$PWD\out\NotifyIconPromote.exe.sha256", "$hash  NotifyIconPromote.exe`n" )
           (Get-Item out\NotifyIconPromote.exe).VersionInfo | Format-List FileVersion, ProductVersion, FileDescription
