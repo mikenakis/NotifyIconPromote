@@ -4,107 +4,119 @@
 #define WIN32_LEAN_AND_MEAN
 #include <wtypes.h>
 #include <stdlib.h>
+#include <stdio.h>
+
+// [Claude] A failed registry watch is retried at this interval instead of ending the program, because a program that
+// [Claude] ends silently leaves new notification icons hidden with nothing to tell why.
+static const DWORD RetryDelayMilliseconds = 10 * 1000;
 
 // Registry Watch
 struct SKIF_RegistryWatch {
    SKIF_RegistryWatch (HKEY hRootKey,
              const wchar_t* wszSubKey,
-             const wchar_t* wszEventName,
                        BOOL bWatchSubtree  = TRUE,
-                      DWORD dwNotifyFilter = REG_NOTIFY_CHANGE_LAST_SET,
-                       bool bWOW6432Key    = false,  // Access a 32-bit key from either a 32-bit or 64-bit application.
-                       bool bWOW6464Key    = false); // Access a 64-bit key from either a 32-bit or 64-bit application.
+                      DWORD dwNotifyFilter = REG_NOTIFY_CHANGE_LAST_SET);
 
   ~SKIF_RegistryWatch    (void);
 
-  LSTATUS registerNotify (void);
-  void reset             (void);
-  bool isSignaled        (void);
+  LSTATUS reset          (void);
+  LSTATUS waitForChange  (void);
 
   struct {
     HKEY         root        = { };
     wchar_t*     sub_key;
     BOOL         watch_subtree;
     DWORD        filter_mask;
-    BOOL         wow64_32key; // Access a 32-bit key from either a 32-bit or 64-bit application.
-    BOOL         wow64_64key; // Access a 64-bit key from either a 32-bit or 64-bit application.
   } _init;
 
-  HKEY    _hKeyBase    = { };
+  HKEY    _hKeyBase    = NULL;
   HANDLE  _hEvent      = NULL; // If the CreateEvent function fails, the return value is NULL.
 };
 
-SKIF_RegistryWatch::SKIF_RegistryWatch (HKEY hRootKey, const wchar_t* wszSubKey, const wchar_t* wszEventName, BOOL bWatchSubtree, DWORD dwNotifyFilter, bool bWOW6432Key, bool bWOW6464Key)
+SKIF_RegistryWatch::SKIF_RegistryWatch (HKEY hRootKey, const wchar_t* wszSubKey, BOOL bWatchSubtree, DWORD dwNotifyFilter)
 {
   _init.root          = hRootKey;
   _init.sub_key       = _wcsdup (wszSubKey);
   _init.watch_subtree = bWatchSubtree;
   _init.filter_mask   = dwNotifyFilter;
-  _init.wow64_32key   = bWOW6432Key;
-  _init.wow64_64key   = bWOW6464Key;
 
   _hEvent             =
       CreateEvent ( nullptr, TRUE,
-                            FALSE, wszEventName );
-
-  reset ();
+                            FALSE, nullptr );
 }
 
 SKIF_RegistryWatch::~SKIF_RegistryWatch (void)
 {
   free (_init.sub_key);
-  RegCloseKey (_hKeyBase);
-  CloseHandle (_hEvent);
-  _hEvent = NULL;
+  if (_hKeyBase != NULL)
+    RegCloseKey (_hKeyBase);
+  if (_hEvent != NULL)
+    CloseHandle (_hEvent);
 }
 
+// [Claude] Reopens the key and arms the notification again.
+// [Claude] On failure, the key stays closed and the event stays open, so that a later call can try again.
 LSTATUS
-SKIF_RegistryWatch::registerNotify (void)
-{
-  return RegNotifyChangeKeyValue (_hKeyBase, _init.watch_subtree, _init.filter_mask, _hEvent, TRUE);
-}
-
-void
 SKIF_RegistryWatch::reset (void)
 {
-  RegCloseKey (_hKeyBase);
+  if (_hKeyBase != NULL)
+  {
+    RegCloseKey (_hKeyBase);
+    _hKeyBase = NULL;
+  }
 
-  if ((intptr_t)_hEvent > 0)
-    ResetEvent (_hEvent);
+  if (_hEvent == NULL)
+    return ERROR_INVALID_HANDLE;
+
+  ResetEvent (_hEvent);
 
   LSTATUS lStat =
-    RegOpenKeyEx (_init.root, _init.sub_key, 0, KEY_NOTIFY
-                              | ((_init.wow64_32key)  ?  KEY_WOW64_32KEY : 0x0)
-                              | ((_init.wow64_64key)  ?  KEY_WOW64_64KEY : 0x0), &_hKeyBase);
+    RegOpenKeyEx (_init.root, _init.sub_key, 0, KEY_NOTIFY, &_hKeyBase);
 
-  if (lStat == ERROR_SUCCESS)
-    lStat = registerNotify ( );
+  if (lStat != ERROR_SUCCESS)
+  {
+    _hKeyBase = NULL;
+    return lStat;
+  }
+
+  lStat = RegNotifyChangeKeyValue (_hKeyBase, _init.watch_subtree, _init.filter_mask, _hEvent, TRUE);
 
   if (lStat != ERROR_SUCCESS)
   {
     RegCloseKey (_hKeyBase);
-    CloseHandle (_hEvent);
-    _hEvent = NULL;
+    _hKeyBase = NULL;
   }
+
+  return lStat;
 }
 
-bool
-SKIF_RegistryWatch::isSignaled (void)
+// [Claude] Waits until the key changes, then arms the notification again.
+LSTATUS
+SKIF_RegistryWatch::waitForChange (void)
 {
-  if (_hEvent == NULL)
-    return false;
+  if (_hKeyBase == NULL)
+    return ERROR_INVALID_HANDLE;
 
-  bool signaled =
-    WaitForSingleObjectEx (
-      _hEvent, INFINITE, FALSE
-    ) == WAIT_OBJECT_0;
+  if (WaitForSingleObjectEx (_hEvent, INFINITE, FALSE) != WAIT_OBJECT_0)
+    return ERROR_INVALID_HANDLE;
 
-  if (signaled)
-    reset ();
-
-  return signaled;
+  return reset ();
 }
 
+// [Claude] Writes a message to the Application log of Windows.
+// [Claude] The event source is not registered, so Event Viewer shows the message after a note that the description of
+// [Claude] the event cannot be found.
+static void
+ReportToEventLog (WORD wType, const wchar_t* wszMessage)
+{
+  HANDLE hEventLog = RegisterEventSourceW (NULL, L"NotifyIconPromote");
+  if (hEventLog == NULL)
+    return;
+
+  const wchar_t* strings[] = { wszMessage };
+  ReportEventW (hEventLog, wType, 0, 0, NULL, 1, 0, strings, NULL);
+  DeregisterEventSource (hEventLog);
+}
 
 // Returns a pseudo handle interpreted as the current process handle
 static HANDLE
@@ -162,7 +174,6 @@ PromoteNotificationIcons (void)
         dwResult = 0,
         dwSize   = 0;
   WCHAR szSubKey[MAX_PATH] = { };
-  WCHAR szData  [MAX_PATH] = { };
 
   if (RegOpenKeyExW (HKEY_CURRENT_USER, LR"(Control Panel\NotifyIconSettings\)", 0, KEY_READ, &hKey) == ERROR_SUCCESS)
   {
@@ -227,31 +238,38 @@ int APIENTRY wWinMain (_In_     HINSTANCE hInstance,
   // This will fail on older versions of Windows 11 which does not have nor use the HKCU\Control Panel\NotifyIconSettings registry key!
 
   // Set up the registry watch
-  SKIF_RegistryWatch regWatch (HKEY_CURRENT_USER, LR"(Control Panel\NotifyIconSettings)", L"NotifyIconSettingsNotify");
+  SKIF_RegistryWatch regWatch (HKEY_CURRENT_USER, LR"(Control Panel\NotifyIconSettings)");
 
-  // A one-time initial run to promote any unconfigured notification icon to be visible
-  PromoteNotificationIcons ( );
+  LSTATUS status  = regWatch.reset ( );
+  bool    failing = false;
 
-  DWORD exitCode = ERROR_SUCCESS;
-
-  // Enter the loop where we just wait for registry changes...
+  // [Claude] Promote the icons once at start, and again after each change of the key.
+  // [Claude] When the watch fails, report it once to the event log, and retry until it works again.
   while (true)
   {
-    if (regWatch.isSignaled ( ))
-      PromoteNotificationIcons ( );
+    if (status != ERROR_SUCCESS)
+    {
+      if (! failing)
+      {
+        wchar_t wszMessage[128];
+        swprintf_s (wszMessage, L"Watching the notification icon settings failed with error %ld; retrying every %lu seconds.",
+                    status, RetryDelayMilliseconds / 1000);
+        ReportToEventLog (EVENTLOG_WARNING_TYPE, wszMessage);
+        failing = true;
+      }
 
-    // Abort the execution if the wait event failed to be set up
-    else {
-      exitCode = ERROR_INVALID_HANDLE;
-      break;
+      Sleep (RetryDelayMilliseconds);
+      status = regWatch.reset ( );
+      continue;
     }
-  }
 
-  if (hStartEvent != NULL)
-  {
-    CloseHandle (hStartEvent);
-    hStartEvent = NULL;
-  }
+    if (failing)
+    {
+      ReportToEventLog (EVENTLOG_INFORMATION_TYPE, L"Watching the notification icon settings works again.");
+      failing = false;
+    }
 
-  return exitCode;
+    PromoteNotificationIcons ( );
+    status = regWatch.waitForChange ( );
+  }
 }
