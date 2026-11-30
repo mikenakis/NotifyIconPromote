@@ -23,17 +23,32 @@ jobs:
       - uses: microsoft/setup-msbuild@v2
 
       # [Claude] Set `WindowsTargetPlatformVersion` to 10.0 so that MSBuild uses the newest Windows SDK of the runner,
-      # because the SDK that the project pins may not be installed there.
+      # [Claude] because the SDK that the project pins may not be installed there.
+      # [Claude] Stamp the version of a tag of the form major.minor.patch into the executable; other builds get 0.0.0.
       - name: Build
-        run: msbuild Standalone\NotifyIconPromote.sln -m -p:Configuration=Release -p:Platform=x64 -p:WindowsTargetPlatformVersion=10.0
+        shell: pwsh
+        run: |
+          $version = @( '0', '0', '0' )
+          if( '${{ github.ref_type }}' -eq 'tag' )
+          {
+            if( '${{ github.ref_name }}' -notmatch '^(\d+)\.(\d+)\.(\d+)$' )
+            {
+              throw "The tag '${{ github.ref_name }}' is not of the form major.minor.patch."
+            }
+            $version = @( $Matches[1], $Matches[2], $Matches[3] )
+          }
+          msbuild Standalone\NotifyIconPromote.sln -m -p:Configuration=Release -p:Platform=x64 -p:WindowsTargetPlatformVersion=10.0 "-p:VersionMajor=$($version[0])" "-p:VersionMinor=$($version[1])" "-p:VersionPatch=$($version[2])"
+          if( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
 
+      # [Claude] Write the checksum file with a lone LF, because `sha256sum -c` takes a CR as part of the file name.
       - name: Collect output
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item Standalone\x64\Release\NotifyIconPromote.exe out\
           $hash = (Get-FileHash out\NotifyIconPromote.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  NotifyIconPromote.exe" | Set-Content -Encoding ascii out\NotifyIconPromote.exe.sha256
+          [System.IO.File]::WriteAllText( "$PWD\out\NotifyIconPromote.exe.sha256", "$hash  NotifyIconPromote.exe`n" )
+          (Get-Item out\NotifyIconPromote.exe).VersionInfo | Format-List FileVersion, ProductVersion, FileDescription
 
       - uses: actions/upload-artifact@v4
         with:
